@@ -135,9 +135,11 @@ textarea{width:100%;min-height:88px;border:1px solid var(--line);border-radius:1
     </div>
     <div class="row" style="margin-top:12px">
       <button class="ghost small" id="undoBtn" disabled>ひとつ戻す</button>
+      <button class="ghost small" id="redoBtn" disabled>やり直す</button>
       <button class="ghost small" id="sampleBtn">見本を入れる</button>
       <button class="ghost small" id="copyBtn">月のまとめをコピー</button>
     </div>
+    <p class="hint">「戻す」「やり直す」は直近5手まで、再読み込み後も使えます（Ctrl+Z / Ctrl+Shift+Z）。</p>
     <p class="toast" id="toast" role="status"></p>
   </section>
 
@@ -237,6 +239,21 @@ function sanitizeState(raw){
   out.entries.sort(cmpEntry);
   return out;
 }
+const UNDO_LABELS=["記帳","消去","予算変更","見本","読み込み","記録消去"];
+const UNDO_MAX=5;
+function sanitizeUndoStack(raw){
+  if(!Array.isArray(raw))return [];
+  const out=[];
+  for(const item of raw){
+    if(!item||typeof item!=="object")continue;
+    if(!UNDO_LABELS.includes(item.label))continue;
+    if(typeof item.snapshot!=="string"||item.snapshot.length>2000000)continue;
+    let parsed;try{parsed=JSON.parse(item.snapshot);}catch(_){continue;}
+    if(!parsed||typeof parsed!=="object"||!Array.isArray(parsed.entries))continue;
+    out.push({label:item.label,snapshot:JSON.stringify(sanitizeState(parsed))});
+  }
+  return out.slice(-UNDO_MAX);
+}
 function cmpEntry(a,b){return a.date<b.date?-1:a.date>b.date?1:(a.id<b.id?-1:a.id>b.id?1:0);}
 function signed(e){return e.kind==="inc"?e.amount:-e.amount;}
 function monthKey(date){return date.slice(0,7);}
@@ -288,7 +305,7 @@ function yen(n){return n.toLocaleString("ja-JP")+"円";}
 
 if(typeof module!=="undefined"&&module.exports){
   module.exports={CATS_EXP,CATS_INC,DEFAULT_BUDGET,isValidDate,sanitizeEntry,sanitizeState,
-    monthSummary,categorySpent,last12,rankFor,recordDays,mergeEntries,shiftMonth,yen};
+    monthSummary,categorySpent,last12,rankFor,recordDays,mergeEntries,shiftMonth,yen,sanitizeUndoStack,UNDO_MAX};
 }
 
 if(typeof document!=="undefined"){
@@ -298,23 +315,49 @@ try{state=sanitizeState(JSON.parse(localStorage.getItem(KEY)||"null"));}catch(_)
 let kind="exp";
 function localToday(){const d=new Date();return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0");}
 let viewMonth=monthKey(localToday());
-let undoStack=[];
+let undoStack=[],redoStack=[],pendingRedo=null;
+const UNDO_KEY=KEY+"-history";
+try{const h=JSON.parse(localStorage.getItem(UNDO_KEY)||"null");
+  if(Array.isArray(h))undoStack=sanitizeUndoStack(h);
+  else if(h&&typeof h==="object"){undoStack=sanitizeUndoStack(h.undo);redoStack=sanitizeUndoStack(h.redo);}
+}catch(_){}
 const $=id=>document.getElementById(id);
 const esc=s=>s.replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+function persistHistory(){
+  for(;;){
+    try{localStorage.setItem(UNDO_KEY,JSON.stringify({undo:undoStack,redo:redoStack}));return true;}
+    catch(_){
+      if(!undoStack.length&&!redoStack.length)return false;
+      if(undoStack.length>=redoStack.length)undoStack.shift();else redoStack.shift();
+    }
+  }
+}
 function save(){
-  try{localStorage.setItem(KEY,JSON.stringify(state));return true;}
+  try{localStorage.setItem(KEY,JSON.stringify(state));}
   catch(_){toast("保存できませんでした。ブラウザの保存容量を確認してください。");return false;}
+  pendingRedo=null;
+  if(!persistHistory())toast("記録は保存しましたが、戻す履歴は残せませんでした。");
+  return true;
+}
+function rollback(){
+  const u=undoStack.pop();
+  if(u)state=sanitizeState(JSON.parse(u.snapshot));
+  if(pendingRedo){redoStack=pendingRedo;pendingRedo=null;}
+  persistHistory();
 }
 function toast(msg){$("toast").textContent=msg;}
 function pushUndo(label){
+  pendingRedo=redoStack;redoStack=[];
   undoStack.push({label,snapshot:JSON.stringify(state)});
-  if(undoStack.length>20)undoStack.shift();
+  while(undoStack.length>UNDO_MAX)undoStack.shift();
   renderUndo();
 }
 function renderUndo(){
-  const b=$("undoBtn");
+  const b=$("undoBtn"),r=$("redoBtn");
   b.disabled=undoStack.length===0;
   b.textContent=undoStack.length?("「"+undoStack[undoStack.length-1].label+"」を戻す"):"ひとつ戻す";
+  r.disabled=redoStack.length===0;
+  r.textContent=redoStack.length?("「"+redoStack[redoStack.length-1].label+"」をやり直す"):"やり直す";
 }
 function fillCats(){
   const cats=kind==="exp"?CATS_EXP:CATS_INC;
@@ -372,7 +415,7 @@ function render(){
 function addEntry(e,label){
   pushUndo(label);
   state.entries.push(e);state.entries.sort(cmpEntry);
-  if(!save()){state=sanitizeState(JSON.parse(undoStack.pop().snapshot));render();return false;}
+  if(!save()){rollback();render();return false;}
   viewMonth=monthKey(e.date);
   render();
   const st=$("stamp");st.hidden=false;st.classList.remove("pop");void st.offsetWidth;st.classList.add("pop");
@@ -397,7 +440,7 @@ $("rows").addEventListener("click",ev=>{
   const e=state.entries.find(x=>x.id===btn.dataset.del);if(!e)return;
   pushUndo("消去");
   state.entries=state.entries.filter(x=>x.id!==e.id);
-  if(!save()){state=sanitizeState(JSON.parse(undoStack.pop().snapshot));}
+  if(!save()){rollback();}
   render();toast("1件消しました。「ひとつ戻す」で戻せます。");
 });
 $("envs").addEventListener("change",ev=>{
@@ -406,16 +449,30 @@ $("envs").addEventListener("change",ev=>{
   if(!Number.isFinite(v)||v<0||v>9999999){toast("予算は0円以上で入れてください。");render();return;}
   pushUndo("予算変更");
   state.budget[inp.dataset.budget]=v;
-  if(!save()){state=sanitizeState(JSON.parse(undoStack.pop().snapshot));}
+  if(!save()){rollback();}
   render();toast(inp.dataset.budget+"の予算を"+yen(v)+"にしました。");
 });
 $("prevM").addEventListener("click",()=>{viewMonth=shiftMonth(viewMonth,-1);render();});
 $("nextM").addEventListener("click",()=>{viewMonth=shiftMonth(viewMonth,1);render();});
-$("undoBtn").addEventListener("click",()=>{
-  const u=undoStack.pop();if(!u)return;
+function stepHistory(from,to,verb){
+  const u=from.pop();if(!u)return;
+  const prev=state;
+  to.push({label:u.label,snapshot:JSON.stringify(state)});
+  while(to.length>UNDO_MAX)to.shift();
   state=sanitizeState(JSON.parse(u.snapshot));
-  if(save())toast("「"+u.label+"」を戻しました。");
+  if(save())toast("「"+u.label+"」を"+verb+"。");
+  else{state=prev;to.pop();from.push(u);persistHistory();}
   render();
+}
+$("undoBtn").addEventListener("click",()=>stepHistory(undoStack,redoStack,"戻しました"));
+$("redoBtn").addEventListener("click",()=>stepHistory(redoStack,undoStack,"やり直しました"));
+document.addEventListener("keydown",ev=>{
+  if(!(ev.ctrlKey||ev.metaKey)||ev.altKey)return;
+  const t=ev.target;
+  if(t&&(t.tagName==="INPUT"||t.tagName==="TEXTAREA"||t.tagName==="SELECT"))return;
+  const k=ev.key.toLowerCase();
+  if(k==="z"&&!ev.shiftKey){ev.preventDefault();stepHistory(undoStack,redoStack,"戻しました");}
+  else if((k==="z"&&ev.shiftKey)||k==="y"){ev.preventDefault();stepHistory(redoStack,undoStack,"やり直しました");}
 });
 $("sampleBtn").addEventListener("click",()=>{
   const ym=monthKey(localToday());
@@ -426,7 +483,7 @@ $("sampleBtn").addEventListener("click",()=>{
   const merged=mergeEntries(state.entries,samples.map(sanitizeEntry).filter(Boolean));
   if(merged.added===0){toast("見本はすでに入っています。");return;}
   pushUndo("見本");state.entries=merged.entries;
-  if(!save()){state=sanitizeState(JSON.parse(undoStack.pop().snapshot));render();return;}
+  if(!save()){rollback();render();return;}
   viewMonth=ym;render();toast("見本を"+merged.added+"件入れました。消したり戻したりできます。");
 });
 $("copyBtn").addEventListener("click",async()=>{
@@ -447,7 +504,7 @@ $("importBtn").addEventListener("click",()=>{
   const merged=mergeEntries(state.entries,incoming.entries);
   pushUndo("読み込み");
   state.entries=merged.entries;state.budget=incoming.budget;
-  if(!save()){state=sanitizeState(JSON.parse(undoStack.pop().snapshot));render();return;}
+  if(!save()){rollback();render();return;}
   render();toast(merged.added+"件を読み込みました（重複は除きました）。");
 });
 $("resetBtn").addEventListener("click",ev=>{
@@ -456,7 +513,7 @@ $("resetBtn").addEventListener("click",ev=>{
     setTimeout(()=>{b.dataset.armed="";b.textContent="記録を消す";},4000);return;}
   pushUndo("記録消去");
   state=sanitizeState(null);
-  if(!save()){state=sanitizeState(JSON.parse(undoStack.pop().snapshot));}
+  if(!save()){rollback();}
   b.dataset.armed="";b.textContent="記録を消す";
   render();toast("記録を消しました。「ひとつ戻す」で戻せます。");
 });
