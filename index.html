@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#eef0e6">
 <meta name="color-scheme" content="light">
 <title>通帳帖（Tsūchō-chō）— 家計の通帳</title>
-<meta name="description" content="収入と支出を銀行の通帳のように記帳する家計帖。封筒予算・毎月の固定費の下書き・月ごとの残高・12か月の推移・記録の位つき。">
+<meta name="description" content="収入と支出を銀行の通帳のように記帳する家計帖。封筒予算・毎月の固定費の下書きと年額・月ごとの残高・12か月の推移・記録の位つき。">
 <style>
 :root{
   --bg:#eef0e6; --paper:#fbfaf3; --paper2:#f0ecd9; --ink:#26303a; --muted:#5d6a72;
@@ -101,6 +101,12 @@ footer a{display:inline-flex;align-items:center;min-height:48px;color:var(--navy
 .rec .acts{display:flex;gap:8px;flex-wrap:wrap;margin-top:6px}
 .draft{background:var(--paper2);border-radius:12px;padding:12px;margin-top:12px}
 .draft .top{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;font-variant-numeric:tabular-nums}
+.annual{background:var(--paper2);border-radius:12px;padding:12px;margin-top:12px}
+.annual .nums{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:8px 0}
+.annual .nums div{background:var(--paper);border-radius:8px;padding:8px;text-align:center}
+.annual .k{font-size:.78rem;color:var(--muted)}
+.annual .v{font-weight:700;font-variant-numeric:tabular-nums}
+.annual .catrow{display:flex;justify-content:space-between;gap:8px;font-size:.9rem;font-variant-numeric:tabular-nums;margin-top:6px}
 textarea{width:100%;min-height:88px;border:1px solid var(--line);border-radius:12px;padding:10px;font-size:16px}
 </style>
 </head>
@@ -185,6 +191,7 @@ textarea{width:100%;min-height:88px;border:1px solid var(--line);border-radius:1
       <div><label for="rDay">毎月の日（1〜31）</label><input id="rDay" type="number" inputmode="numeric" min="1" max="31" required value="1"></div>
       <div style="align-self:end"><button type="submit" style="width:100%">登録する</button></div>
     </form>
+    <div class="annual" id="annualBox" aria-live="polite"></div>
     <div id="recList"></div>
     <div class="draft" id="draftBox"></div>
   </section>
@@ -350,6 +357,22 @@ function last12(entries,key){
   }
   return out;
 }
+function annualFixed(recurring){
+  const active=(Array.isArray(recurring)?recurring:[]).filter(r=>r&&r.active);
+  let expMonth=0,incMonth=0;const byCat={};let largest=null;
+  for(const r of active){
+    if(r.kind==="inc")incMonth+=r.amount;
+    else{expMonth+=r.amount;byCat[r.cat]=(byCat[r.cat]||0)+r.amount;
+      if(!largest||r.amount>largest.amount)largest={name:r.name,amount:r.amount};}
+  }
+  const cats=Object.keys(byCat).map(cat=>({cat,month:byCat[cat],year:byCat[cat]*12,
+    share:expMonth>0?byCat[cat]/expMonth:0})).sort((a,b)=>b.month-a.month);
+  return {count:active.length,expMonth,incMonth,netMonth:incMonth-expMonth,
+    expYear:expMonth*12,incYear:incMonth*12,netYear:(incMonth-expMonth)*12,
+    ratio:incMonth>0?expMonth/incMonth:null,cats,
+    largest:largest?{name:largest.name,amount:largest.amount,year:largest.amount*12,
+      share:expMonth>0?largest.amount/expMonth:0}:null};
+}
 function rankFor(count){
   let name=RANKS[0][1],next=null;
   for(const [n,label] of RANKS){if(count>=n)name=label;else{next=n;break;}}
@@ -369,7 +392,7 @@ function yen(n){return n.toLocaleString("ja-JP")+"円";}
 
 if(typeof module!=="undefined"&&module.exports){
   module.exports={CATS_EXP,CATS_INC,DEFAULT_BUDGET,isValidDate,sanitizeEntry,sanitizeState,
-    monthSummary,categorySpent,last12,rankFor,recordDays,mergeEntries,shiftMonth,yen,sanitizeUndoStack,UNDO_MAX,sanitizeRecurring,daysInMonth,recurringDate,draftEntries,draftForecast};
+    monthSummary,categorySpent,last12,rankFor,recordDays,mergeEntries,shiftMonth,yen,sanitizeUndoStack,UNDO_MAX,sanitizeRecurring,daysInMonth,recurringDate,draftEntries,draftForecast,annualFixed};
 }
 
 if(typeof document!=="undefined"){
@@ -482,6 +505,19 @@ function fillRecCats(){
   $("rCat").innerHTML=cats.map(c=>'<option value="'+esc(c)+'">'+esc(c)+"</option>").join("");
 }
 function renderRecurring(){
+  const a=annualFixed(state.recurring);
+  const pct=v=>Math.round(v*100)+"%";
+  $("annualBox").innerHTML='<div class="top" style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap"><strong>固定費の年額</strong><span>'+
+    (a.count?"有効 "+a.count+"件":"有効な登録なし")+"</span></div>"+
+    (a.count===0?'<p class="hint" style="margin:4px 0 0">登録すると、月額を12倍した年額と、固定収入に対する割合が出ます。停止中は数えません。</p>':
+    '<div class="nums"><div><div class="k">固定費（年）</div><div class="v neg">'+yen(a.expYear)+'</div><div class="k">月 '+yen(a.expMonth)+'</div></div>'+
+    '<div><div class="k">固定収入（年）</div><div class="v pos">'+yen(a.incYear)+'</div><div class="k">月 '+yen(a.incMonth)+'</div></div>'+
+    '<div><div class="k">差し引き（年）</div><div class="v '+(a.netYear>=0?"pos":"neg")+'">'+(a.netYear<0?"−":"")+yen(Math.abs(a.netYear))+'</div><div class="k">月 '+(a.netMonth<0?"−":"")+yen(Math.abs(a.netMonth))+'</div></div></div>'+
+    '<p class="hint" style="margin:0">'+(a.ratio===null?"固定収入が未登録のため、収入に対する割合は出せません。":
+      "固定費は固定収入の "+pct(a.ratio)+" です。")+
+      (a.largest?" 一番大きいのは「"+esc(a.largest.name)+"」で年 "+yen(a.largest.year)+"（固定費の "+pct(a.largest.share)+"）。":"")+"</p>"+
+    a.cats.map(c=>'<div class="catrow"><span>'+esc(c.cat)+"（"+pct(c.share)+'）</span><span>年 '+yen(c.year)+"・月 "+yen(c.month)+"</span></div>"+
+      '<div class="bar" aria-hidden="true"><i style="width:'+Math.round(c.share*100)+'%"></i></div>').join(""));
   const list=$("recList");
   if(!state.recurring.length){
     list.innerHTML='<p class="hint" style="margin-top:12px">まだ登録がありません。家賃・給与・定期券などからどうぞ。</p>';
