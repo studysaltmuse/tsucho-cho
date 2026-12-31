@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#eef0e6">
 <meta name="color-scheme" content="light">
 <title>通帳帖（Tsūchō-chō）— 家計の通帳</title>
-<meta name="description" content="収入と支出を銀行の通帳のように記帳する家計帖。封筒予算・月ごとの残高・12か月の推移・記録の位つき。">
+<meta name="description" content="収入と支出を銀行の通帳のように記帳する家計帖。封筒予算・毎月の固定費の下書き・月ごとの残高・12か月の推移・記録の位つき。">
 <style>
 :root{
   --bg:#eef0e6; --paper:#fbfaf3; --paper2:#f0ecd9; --ink:#26303a; --muted:#5d6a72;
@@ -95,6 +95,12 @@ input,select{min-height:48px;padding:8px 12px;border:1px solid var(--line);borde
 .toast{min-height:1.6em;color:var(--navy-dark);font-weight:600;margin-top:10px}
 footer{color:var(--muted);font-size:.88rem;margin-top:8px}
 footer a{display:inline-flex;align-items:center;min-height:48px;color:var(--navy)}
+.rec{border-top:1px solid var(--line);padding:10px 0}
+.rec .top{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;font-variant-numeric:tabular-nums}
+.rec .meta{color:var(--muted);font-size:.86rem}
+.rec .acts{display:flex;gap:8px;flex-wrap:wrap;margin-top:6px}
+.draft{background:var(--paper2);border-radius:12px;padding:12px;margin-top:12px}
+.draft .top{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;font-variant-numeric:tabular-nums}
 textarea{width:100%;min-height:88px;border:1px solid var(--line);border-radius:12px;padding:10px;font-size:16px}
 </style>
 </head>
@@ -168,6 +174,21 @@ textarea{width:100%;min-height:88px;border:1px solid var(--line);border-radius:1
     <div class="row" id="quick" style="margin-top:12px" aria-label="よくある記帳"></div>
   </section>
 
+  <section class="card" aria-labelledby="recH">
+    <h2 id="recH">毎月の固定費・固定収入</h2>
+    <p class="hint">家賃や給与のように毎月決まったものを登録すると、表示中の月の下書きが出ます。記帳するまで残高には入りません。</p>
+    <form class="form" id="recForm">
+      <div><label for="rName">名前</label><input id="rName" type="text" maxlength="40" required placeholder="家賃"></div>
+      <div><label for="rAmount">金額（円）</label><input id="rAmount" type="number" inputmode="numeric" min="1" max="99999999" required placeholder="75000"></div>
+      <div><label for="rKind">収支</label><select id="rKind"><option value="exp">支出</option><option value="inc">収入</option></select></div>
+      <div><label for="rCat">分類</label><select id="rCat"></select></div>
+      <div><label for="rDay">毎月の日（1〜31）</label><input id="rDay" type="number" inputmode="numeric" min="1" max="31" required value="1"></div>
+      <div style="align-self:end"><button type="submit" style="width:100%">登録する</button></div>
+    </form>
+    <div id="recList"></div>
+    <div class="draft" id="draftBox"></div>
+  </section>
+
   <section class="card" aria-labelledby="envH">
     <h2 id="envH">封筒予算</h2>
     <p class="hint">分類ごとに月の予算を決めると、使った分だけ封筒が減ります。右の欄で予算を変更できます。</p>
@@ -217,10 +238,26 @@ function sanitizeEntry(e){
   const memo=typeof e.memo==="string"?e.memo.trim().slice(0,40):"";
   const id=typeof e.id==="string"&&e.id?e.id.slice(0,64):null;
   if(!id)return null;
-  return {id,date:e.date,kind:e.kind,cat:e.cat,amount,memo};
+  const out={id,date:e.date,kind:e.kind,cat:e.cat,amount,memo};
+  if(typeof e.rec==="string"&&/^[A-Za-z0-9_-]{1,64}@\d{4}-\d{2}$/.test(e.rec))out.rec=e.rec;
+  return out;
+}
+function sanitizeRecurring(r){
+  if(!r||typeof r!=="object")return null;
+  if(r.kind!=="exp"&&r.kind!=="inc")return null;
+  const cats=r.kind==="exp"?CATS_EXP:CATS_INC;
+  if(!cats.includes(r.cat))return null;
+  const amount=Math.floor(Number(r.amount));
+  if(!Number.isFinite(amount)||amount<1||amount>99999999)return null;
+  const day=Math.floor(Number(r.day));
+  if(!Number.isFinite(day)||day<1||day>31)return null;
+  const name=typeof r.name==="string"?r.name.trim().slice(0,40):"";
+  const id=typeof r.id==="string"&&/^[A-Za-z0-9_-]{1,64}$/.test(r.id)?r.id:null;
+  if(!id||!name)return null;
+  return {id,name,kind:r.kind,cat:r.cat,amount,day,active:r.active!==false};
 }
 function sanitizeState(raw){
-  const out={entries:[],budget:Object.assign({},DEFAULT_BUDGET)};
+  const out={entries:[],budget:Object.assign({},DEFAULT_BUDGET),recurring:[]};
   if(!raw||typeof raw!=="object")return out;
   if(Array.isArray(raw.entries)){
     const seen=new Set();
@@ -236,10 +273,18 @@ function sanitizeState(raw){
       if(Number.isFinite(v)&&v>=0&&v<=9999999)out.budget[c]=v;
     }
   }
+  if(Array.isArray(raw.recurring)){
+    const seen=new Set();
+    for(const r of raw.recurring){
+      const s=sanitizeRecurring(r);
+      if(s&&!seen.has(s.id)){seen.add(s.id);out.recurring.push(s);}
+      if(out.recurring.length>=50)break;
+    }
+  }
   out.entries.sort(cmpEntry);
   return out;
 }
-const UNDO_LABELS=["記帳","消去","予算変更","見本","読み込み","記録消去"];
+const UNDO_LABELS=["記帳","消去","予算変更","見本","読み込み","記録消去","固定費追加","固定費削除","固定費切替","下書き記帳"];
 const UNDO_MAX=5;
 function sanitizeUndoStack(raw){
   if(!Array.isArray(raw))return [];
@@ -277,6 +322,25 @@ function categorySpent(entries,key){
   for(const e of entries)if(e.kind==="exp"&&monthKey(e.date)===key)out[e.cat]+=e.amount;
   return out;
 }
+function daysInMonth(key){
+  const [y,m]=key.split("-").map(Number);
+  return new Date(Date.UTC(y,m,0)).getUTCDate();
+}
+function recurringDate(rule,key){
+  return key+"-"+String(Math.min(rule.day,daysInMonth(key))).padStart(2,"0");
+}
+function draftEntries(state,key){
+  const done=new Set(state.entries.map(e=>e.rec).filter(Boolean));
+  return state.recurring.filter(r=>r.active&&!done.has(r.id+"@"+key)).map(r=>({
+    id:"rec-"+r.id+"-"+key,date:recurringDate(r,key),kind:r.kind,cat:r.cat,
+    amount:r.amount,memo:r.name,rec:r.id+"@"+key
+  })).sort(cmpEntry);
+}
+function draftForecast(state,key){
+  const drafts=draftEntries(state,key);
+  const net=drafts.reduce((a,e)=>a+signed(e),0);
+  return {drafts,net,endBalance:monthSummary(state.entries,key).endBalance+net};
+}
 function last12(entries,key){
   const out=[];
   for(let i=11;i>=0;i--){
@@ -305,7 +369,7 @@ function yen(n){return n.toLocaleString("ja-JP")+"円";}
 
 if(typeof module!=="undefined"&&module.exports){
   module.exports={CATS_EXP,CATS_INC,DEFAULT_BUDGET,isValidDate,sanitizeEntry,sanitizeState,
-    monthSummary,categorySpent,last12,rankFor,recordDays,mergeEntries,shiftMonth,yen,sanitizeUndoStack,UNDO_MAX};
+    monthSummary,categorySpent,last12,rankFor,recordDays,mergeEntries,shiftMonth,yen,sanitizeUndoStack,UNDO_MAX,sanitizeRecurring,daysInMonth,recurringDate,draftEntries,draftForecast};
 }
 
 if(typeof document!=="undefined"){
@@ -411,6 +475,52 @@ function render(){
   $("rankSub").textContent="記帳 "+state.entries.length+" 件・記録した日 "+recordDays(state.entries)+" 日"+
     (r.next?"・次の位まであと "+(r.next-state.entries.length)+" 件":"・最高位");
   renderUndo();
+  renderRecurring();
+}
+function fillRecCats(){
+  const cats=$("rKind").value==="exp"?CATS_EXP:CATS_INC;
+  $("rCat").innerHTML=cats.map(c=>'<option value="'+esc(c)+'">'+esc(c)+"</option>").join("");
+}
+function renderRecurring(){
+  const list=$("recList");
+  if(!state.recurring.length){
+    list.innerHTML='<p class="hint" style="margin-top:12px">まだ登録がありません。家賃・給与・定期券などからどうぞ。</p>';
+  }else{
+    list.innerHTML=state.recurring.map(r=>
+      '<div class="rec"><div class="top"><strong>'+esc(r.name)+"</strong><span>"+
+      (r.kind==="inc"?"＋":"−")+yen(r.amount)+"</span></div>"+
+      '<div class="meta">毎月'+r.day+"日・"+esc(r.cat)+(r.active?"":"・停止中")+"</div>"+
+      '<div class="acts"><button type="button" class="ghost small" data-rec-toggle="'+esc(r.id)+'">'+
+      (r.active?"止める":"再開する")+'</button>'+
+      '<button type="button" class="ghost small" data-rec-del="'+esc(r.id)+'">登録を消す</button></div></div>'
+    ).join("");
+  }
+  const f=draftForecast(state,viewMonth);
+  const box=$("draftBox");
+  if(!state.recurring.some(r=>r.active)){
+    box.innerHTML='<div class="top"><strong>この月の下書き</strong><span>なし</span></div>'+
+      '<p class="hint" style="margin:4px 0 0">固定費・固定収入を登録すると、ここに下書きが出ます。</p>';
+  }else if(!f.drafts.length){
+    box.innerHTML='<div class="top"><strong>この月の下書き</strong><span>記帳済み</span></div>'+
+      '<p class="hint" style="margin:4px 0 0">有効な固定費・固定収入は、すべてこの月に記帳済みです。月末残高は '+yen(f.endBalance)+' です。</p>';
+  }else{
+    box.innerHTML='<div class="top"><strong>この月の下書き '+f.drafts.length+'件</strong><span>月末残高の見込み '+yen(f.endBalance)+"</span></div>"+
+      f.drafts.map(e=>'<div class="rec"><div class="top"><span>'+e.date.slice(5).replace("-","/")+" "+esc(e.memo)+
+        '</span><span>'+(e.kind==="inc"?"＋":"−")+yen(e.amount)+"</span></div>"+
+        '<div class="acts"><button type="button" class="ghost small" data-draft="'+esc(e.rec)+'">この1件を記帳する</button></div></div>').join("")+
+      '<div class="acts" style="margin-top:8px"><button type="button" id="draftAll">下書きを全部記帳する</button></div>';
+    $("draftAll").addEventListener("click",()=>postDrafts(f.drafts));
+  }
+}
+function postDrafts(drafts){
+  const fresh=draftEntries(state,viewMonth).filter(e=>drafts.some(d=>d.rec===e.rec));
+  if(!fresh.length){toast("記帳できる下書きがありません。");render();return;}
+  pushUndo("下書き記帳");
+  state.entries=state.entries.concat(fresh).sort(cmpEntry);
+  if(!save()){rollback();render();return;}
+  render();
+  const st=$("stamp");st.hidden=false;st.classList.remove("pop");void st.offsetWidth;st.classList.add("pop");
+  toast("下書きを"+fresh.length+"件記帳しました。");
 }
 function addEntry(e,label){
   pushUndo(label);
@@ -451,6 +561,38 @@ $("envs").addEventListener("change",ev=>{
   state.budget[inp.dataset.budget]=v;
   if(!save()){rollback();}
   render();toast(inp.dataset.budget+"の予算を"+yen(v)+"にしました。");
+});
+$("rKind").addEventListener("change",fillRecCats);
+$("recForm").addEventListener("submit",ev=>{
+  ev.preventDefault();
+  const rule=sanitizeRecurring({id:"r"+Date.now().toString(36)+Math.random().toString(36).slice(2,7),
+    name:$("rName").value,kind:$("rKind").value,cat:$("rCat").value,
+    amount:$("rAmount").value,day:$("rDay").value,active:true});
+  if(!rule){toast("名前・金額・日を確認してください。");return;}
+  if(state.recurring.length>=50){toast("登録は50件までです。");return;}
+  pushUndo("固定費追加");state.recurring.push(rule);
+  if(!save()){rollback();render();return;}
+  $("rName").value="";$("rAmount").value="";
+  render();toast(rule.name+"を毎月"+rule.day+"日の固定"+(rule.kind==="inc"?"収入":"費")+"に登録しました。");
+});
+$("recList").addEventListener("click",ev=>{
+  const tg=ev.target.closest("[data-rec-toggle]"),del=ev.target.closest("[data-rec-del]");
+  if(tg){
+    const r=state.recurring.find(x=>x.id===tg.dataset.recToggle);if(!r)return;
+    pushUndo("固定費切替");r.active=!r.active;
+    if(!save()){rollback();}
+    render();toast(r.name+"を"+(r.active?"再開":"停止")+"しました。");
+  }else if(del){
+    const r=state.recurring.find(x=>x.id===del.dataset.recDel);if(!r)return;
+    pushUndo("固定費削除");
+    state.recurring=state.recurring.filter(x=>x.id!==r.id);
+    if(!save()){rollback();}
+    render();toast(r.name+"の登録を消しました。記帳済みの分は残ります。");
+  }
+});
+$("draftBox").addEventListener("click",ev=>{
+  const btn=ev.target.closest("[data-draft]");if(!btn)return;
+  postDrafts([{rec:btn.dataset.draft}]);
 });
 $("prevM").addEventListener("click",()=>{viewMonth=shiftMonth(viewMonth,-1);render();});
 $("nextM").addEventListener("click",()=>{viewMonth=shiftMonth(viewMonth,1);render();});
@@ -504,6 +646,10 @@ $("importBtn").addEventListener("click",()=>{
   const merged=mergeEntries(state.entries,incoming.entries);
   pushUndo("読み込み");
   state.entries=merged.entries;state.budget=incoming.budget;
+  if(Array.isArray(parsed.recurring)){
+    const seen=new Set(state.recurring.map(r=>r.id));
+    for(const r of incoming.recurring)if(!seen.has(r.id)&&state.recurring.length<50)state.recurring.push(r);
+  }
   if(!save()){rollback();render();return;}
   render();toast(merged.added+"件を読み込みました（重複は除きました）。");
 });
@@ -526,7 +672,7 @@ $("quick").addEventListener("click",ev=>{
   toast(memo+"の記帳です。金額を入れてください。");
 });
 $("fDate").value=localToday();
-fillCats();render();
+fillCats();fillRecCats();render();
 }
 </script>
 <script src="https://studysaltmuse.github.io/rating.js" defer></script>
